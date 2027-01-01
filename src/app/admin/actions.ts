@@ -163,12 +163,11 @@ export type UploadResult =
   | { ok: false; message: string };
 
 /**
- * Records an upload the browser has already sent straight to Vercel Blob.
+ * Records an upload the upload route has already written to disk.
  *
- * The bytes never reach us — see src/app/api/media/upload/route.ts for why —
- * so this only writes the row. Everything it's told is re-checked: the token
- * endpoint gates who may upload, but nothing stops a signed-in admin posting a
- * different URL here afterwards.
+ * The route gates who may upload and writes the file; this just writes the
+ * row, and re-checks everything it's told rather than trusting the caller —
+ * a signed-in admin could otherwise post an arbitrary URL here.
  */
 export async function registerUpload(input: {
   url: string;
@@ -186,22 +185,13 @@ export async function registerUpload(input: {
   if (input.size > maxBytesFor(input.mimeType)) {
     return { ok: false, message: "That file is too large." };
   }
-  // Only ever Blob, so this can't be pointed at somewhere arbitrary. Matched
-  // on the host suffix rather than a full pattern: the subdomain differs
-  // between public and private stores, and hard-coding ".public." here
-  // rejected every upload from a private one.
-  let host: string;
-  try {
-    const parsed = new URL(input.url);
-    if (parsed.protocol !== "https:") throw new Error("not https");
-    host = parsed.hostname.toLowerCase();
-  } catch {
-    return { ok: false, message: "That upload URL isn't a valid https URL." };
-  }
-  if (!host.endsWith(".blob.vercel-storage.com")) {
+  // Only ever a bare filename under our own upload route — the endpoint gates
+  // who may upload, but nothing stops a signed-in admin posting a different
+  // URL here afterwards, so this re-checks the shape rather than trusting it.
+  if (!/^\/uploads\/[A-Za-z0-9._-]+$/.test(input.url)) {
     return {
       ok: false,
-      message: `That upload URL isn't recognised (host: ${host}).`,
+      message: "That upload URL isn't recognised.",
     };
   }
 

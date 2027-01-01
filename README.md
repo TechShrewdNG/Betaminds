@@ -205,37 +205,38 @@ change that token too or the controls drift off the bottom of the screen.
 
 ## Images
 
-Uploads go through `/admin/media` and are stored in Vercel Blob
-(`src/lib/storage.ts`), not local disk — Vercel's filesystem is ephemeral per
-invocation, so anything written to disk vanishes on the next deploy or even the
-next request. `MediaAsset.url` stores Blob's public URL as-is; nothing else in
-the app knows storage is Blob rather than anything else.
+Uploads go through `/admin/media` and are stored on local persistent disk,
+under `.data/uploads` (`src/lib/storage.ts`) — deliberately outside `public/`.
+Next's static file server only picks up the set of files under `public/`
+once, when the server process starts, so a file written there after the
+process is already running (i.e. every real upload) would 404 until the next
+restart. Instead, `src/app/uploads/[filename]/route.ts` serves
+`/uploads/<name>` itself, reading the file fresh from disk on every request
+(with byte-range support, since some browsers won't play an HTML5 `<video>`
+at all without it). `MediaAsset.url` stores that `/uploads/...` path as-is;
+nothing else in the app knows storage is local disk rather than anything
+else.
 
-Needs a Blob store connected to the project: dashboard → project → **Storage**
-→ **Create Database** → **Blob** — it injects `BLOB_READ_WRITE_TOKEN` the same
-way the Postgres integration injects `DATABASE_URL`. Redeploy after adding it.
+**`.data/uploads` must sit on a persistent volume in production.** A plain
+container's filesystem resets on every redeploy, which would silently 404
+every previously uploaded file even though the database rows pointing at them
+are still there. See the Coolify deployment notes below for how that volume
+gets mounted; on Vercel this storage model doesn't apply at all — see the
+Vercel deployment notes instead.
 
 The library takes video as well as stills (MP4, WebM, OGG, MOV, up to 64 MB),
 for the splash screen's backgrounds. Anything longer than a few seconds of
 compressed footage belongs on a CDN with its URL pasted in instead.
 
-**Uploads go browser → Blob directly**, not through a server action. A Vercel
-serverless function caps its request body at ~4.5 MB and `bodySizeLimit` can't
-raise it, so no background video could ever have fitted through one.
-`src/app/api/media/upload/route.ts` issues a short-lived, session-gated
-presigned URL scoped to the file's pathname, type and size; the browser uploads
-against it and then calls `registerUpload` to write the row. Video uses
-multipart so a dropped connection retries a part rather than the whole file.
-Image dimensions are measured in the browser, since the bytes no longer reach
-us.
-
-It uses the **presigned** flow rather than Blob's client-token one on purpose.
-Our store authenticates with OIDC — connecting it injects `BLOB_STORE_ID` and
-`BLOB_WEBHOOK_PUBLIC_KEY`, not a read-write token — and the SDK will only mint
-client tokens from a read-write token. `issueSignedToken` resolves credentials
-the general way, so it works with the deployment's OIDC identity and there's no
-long-lived secret to store. Uploads therefore only work where an OIDC identity
-exists: on Vercel, not against a local `next start`.
+Uploads go through `src/app/api/media/upload/route.ts`, a normal route
+handler rather than a server action — a server action's request body is
+capped at 1 MB by default, which a background video clears easily, while a
+route handler has no such Next.js-imposed limit. It re-checks the file's type
+and size server-side (never trusting the browser's own check), writes it to
+disk under a server-generated filename, and returns its `/uploads/...` URL,
+which the browser then hands to `registerUpload` to write the database row.
+Image dimensions are measured in the browser, since sharp no longer runs
+server-side on the upload path.
 
 Every photograph currently on the site is a Pexels placeholder from the handoff.
 Replace them by uploading the real assets and repointing each field, keeping the
@@ -290,9 +291,12 @@ From the handoff, and worth not undoing:
   only generates the client). Point `DATABASE_URL` at the same database
   locally and run `npm run setup` once — it creates the tables and the first
   admin account. Re-run just `npm run db:seed` any time to add another admin.
-- **Uploads use Vercel Blob**, for the same reason the database can't be
-  SQLite — see [Images](#images) above. Needs a Blob store connected via the
-  **Storage** tab, same as Postgres.
+- **Uploads are written to local disk at `.data/uploads`** (see
+  [Images](#images) above), which Vercel's serverless filesystem does not
+  persist between invocations — anything written there vanishes by the next
+  request. If you deploy this app to Vercel, uploads need a different backend
+  (Vercel Blob, S3, etc.); that isn't wired up here, since this project's
+  actual deployment target is Coolify, below.
 - **`AUTH_SECRET` must be set** to a long random value — it signs the admin
   session cookie. Without it, admin login silently fails (middleware treats a
   missing secret as "not authenticated," not an error).
@@ -328,20 +332,23 @@ serverless functions, which changes two things:
 
 Set the same environment variables documented above and in `.env.example`
 (`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`,
-the email ones, and `BLOB_READ_WRITE_TOKEN` — see the note below) in
-Coolify's app settings, point `DATABASE_URL` at a Postgres instance (Coolify
-can provision one alongside the app), and deploy.
+the email ones) in Coolify's app settings, point `DATABASE_URL` at a Postgres
+instance (Coolify can provision one alongside the app), and deploy.
 
 A health check is available at `GET /api/health` (always returns
 `{ "status": "ok" }`, no database call) if Coolify's health-check settings
 ask for a path.
 
-**Uploads still go through Vercel Blob** (`src/lib/storage.ts`) regardless of
-where the app runs — it's a hosted API, not tied to Vercel hosting, so it
-keeps working as long as `BLOB_READ_WRITE_TOKEN` is set. Swapping it for
-another object store (S3-compatible, Coolify's own storage, etc.) is a real
-code change and deliberately out of scope here — this is a hosting-structure
-change only, not a feature change.
+**Uploads need a persistent volume mounted at `/app/.data/uploads`.** This
+app writes CMS uploads straight to local disk (see [Images](#images) above),
+which on a container means they live only as long as that container does —
+without a volume there, every redeploy wipes every previously uploaded image
+and video, even though the database rows pointing at them are still there. In
+Coolify: open the app → **Storage** → add a persistent volume with
+`/app/.data/uploads` as the destination path. Give it a moment to create on
+first deploy; if a prior attempt left a stray file at that path on the host
+instead of a directory, Docker's bind mount will fail with a "not a
+directory" error — clear or recreate that one volume in Coolify and redeploy.
 
 ## Still to wire up
 

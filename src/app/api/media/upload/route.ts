@@ -1,81 +1,62 @@
 import { NextResponse } from "next/server";
-import { handleUploadPresigned } from "@vercel/blob/client";
-import { issueSignedToken } from "@vercel/blob";
+import { mkdir, writeFile } from "fs/promises";
+import path from "path";
+import { randomUUID } from "crypto";
 import { getSession } from "@/lib/auth";
-import { ACCEPTED_TYPES, maxBytesFor } from "@/lib/media";
+import { ACCEPTED_TYPES, extensionFor, maxBytesFor, slugifyName } from "@/lib/media";
+import { UPLOADS_DIR, publicUrlFor } from "@/lib/storage";
 
 /**
- * Authorises browser-to-Blob uploads.
+ * Receives an upload and writes it to local persistent disk.
  *
- * Uploads deliberately do *not* pass through a server action. Vercel caps a
- * serverless function's request body at ~4.5 MB — a limit `bodySizeLimit`
- * can't raise — so routing a background video through one could never work,
- * however generous our own size cap was. Going browser → Blob sidesteps the
- * function entirely, and the file never occupies our compute.
+ * Runs as a normal route handler rather than a server action: a server
+ * action's request body is capped (`bodySizeLimit`, 1 MB by default), which
+ * a background video clears easily, while a route handler has no such
+ * Next.js-imposed limit — only whatever the host's own reverse proxy allows
+ * through, which is effectively unbounded on a self-hosted container.
  *
- * This uses the *presigned* flow rather than `handleUpload`. Our Blob store
- * authenticates with OIDC (it injects BLOB_STORE_ID, not a read-write token),
- * and `handleUpload` mints client tokens which the SDK will only derive from a
- * read-write token. `issueSignedToken` resolves credentials the general way,
- * so it works with the OIDC identity the deployment already has — no
- * long-lived secret to store.
- *
- * The signed token is what needs guarding, then: only a signed-in admin gets
- * one, and it's scoped to a single pathname, the content type, and the size we
- * allow, all of which Blob itself enforces.
+ * The file's name on disk is generated here, not trusted from the client —
+ * `slugifyName` plus a random suffix and the extension for its declared
+ * content type, so nothing the browser sends ever becomes part of a
+ * filesystem path directly.
  */
 export async function POST(request: Request) {
-  const body = await request.json();
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Not signed in." }, { status: 401 });
+  }
+
+  let formData: FormData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return NextResponse.json({ error: "Malformed upload." }, { status: 400 });
+  }
+
+  const file = formData.get("file");
+  if (!(file instanceof File)) {
+    return NextResponse.json({ error: "No file received." }, { status: 400 });
+  }
+
+  if (!ACCEPTED_TYPES.includes(file.type)) {
+    return NextResponse.json(
+      { error: "That file type isn't supported." },
+      { status: 400 },
+    );
+  }
+  if (file.size > maxBytesFor(file.type)) {
+    return NextResponse.json({ error: "That file is too large." }, { status: 400 });
+  }
+
+  const filename = `${slugifyName(file.name)}-${randomUUID().slice(0, 8)}.${extensionFor(file.type)}`;
 
   try {
-    const result = await handleUploadPresigned({
-      request,
-      body,
-      getSignedToken: async (pathname, clientPayload, multipart) => {
-        // Runs before every upload — this is the authorisation point.
-        const session = await getSession();
-        if (!session) throw new Error("Not signed in.");
-
-        // The client declares what it's about to send so the token can be
-        // scoped to it; Blob rejects anything that doesn't match.
-        let contentType = "";
-        try {
-          contentType = JSON.parse(clientPayload ?? "{}").contentType ?? "";
-        } catch {
-          // Malformed payload — the check below rejects it.
-        }
-        if (!ACCEPTED_TYPES.includes(contentType)) {
-          throw new Error("That file type isn't supported.");
-        }
-
-        const maximumSizeInBytes = maxBytesFor(contentType);
-        const token = await issueSignedToken({
-          pathname,
-          operations: ["put"],
-          allowedContentTypes: [contentType],
-          maximumSizeInBytes,
-        });
-
-        return {
-          token,
-          urlOptions: {
-            allowedContentTypes: [contentType],
-            maximumSizeInBytes,
-            addRandomSuffix: false,
-            // `pathname` already carries a random suffix of our own, so a
-            // repeat upload is a genuine overwrite rather than a collision.
-            allowOverwrite: true,
-            multipart,
-          },
-        };
-      },
-    });
-
-    return NextResponse.json(result);
+    await mkdir(UPLOADS_DIR, { recursive: true });
+    const bytes = Buffer.from(await file.arrayBuffer());
+    await writeFile(path.join(UPLOADS_DIR, filename), bytes);
+    return NextResponse.json({ url: publicUrlFor(filename), filename });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Upload could not be authorised.";
-    console.error("[media] upload authorisation failed", error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    console.error("[media] upload failed", error);
+    return NextResponse.json({ error: "Upload failed." }, { status: 500 });
   }
 }

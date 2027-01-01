@@ -1,10 +1,10 @@
 /**
  * Media rules shared by the browser and the server.
  *
- * Deliberately free of `server-only`: the upload flow runs in the browser
- * (files go straight from the visitor's machine to Vercel Blob, see
- * src/app/api/media/upload/route.ts for why), so the same limits have to be
- * enforceable on both sides.
+ * Deliberately free of `server-only`: the browser checks a file against these
+ * limits before it ever uploads (see components/admin/media-context.tsx), and
+ * the upload route (src/app/api/media/upload/route.ts) re-checks the same
+ * limits server-side, so both sides need to agree on them.
  */
 
 export const ACCEPTED_IMAGE_TYPES = [

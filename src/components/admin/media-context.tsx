@@ -7,14 +7,8 @@ import {
   useMemo,
   useState,
 } from "react";
-import { uploadPresigned as blobUpload } from "@vercel/blob/client";
 import { registerUpload } from "@/app/admin/actions";
-import {
-  extensionFor,
-  isVideoType,
-  rejectReason,
-  slugifyName,
-} from "@/lib/media";
+import { isVideoType, rejectReason } from "@/lib/media";
 
 export type Asset = {
   id: string;
@@ -69,6 +63,45 @@ async function measure(
   }
 }
 
+/**
+ * Posts the file to our own upload route, reporting progress along the way.
+ * Plain `fetch` has no upload-progress event, which is why this reaches for
+ * `XMLHttpRequest` instead — the only way to report percentage complete for
+ * a large video on a slow connection.
+ */
+function uploadWithProgress(
+  file: File,
+  onProgress?: (percentage: number) => void,
+): Promise<{ url: string; filename: string }> {
+  return new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/media/upload");
+    xhr.upload.onprogress = (event) => {
+      if (onProgress && event.lengthComputable) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      let body: { url?: string; filename?: string; error?: string } = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // Falls through to the status check below.
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body.url && body.filename) {
+        resolve({ url: body.url, filename: body.filename });
+      } else {
+        reject(new Error(body.error ?? "Upload failed."));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Upload failed."));
+    xhr.send(formData);
+  });
+}
+
 export function MediaProvider({
   initialAssets,
   children,
@@ -82,38 +115,17 @@ export function MediaProvider({
     file: File,
     onProgress?: (percentage: number) => void,
   ) => {
-    // Checked here for a quick, specific message; the token endpoint and
+    // Checked here for a quick, specific message; the upload route and
     // `registerUpload` both re-check, since neither trusts the browser.
     const rejected = rejectReason(file);
     if (rejected) return { error: rejected };
 
-    const filename = `${slugifyName(file.name)}-${crypto
-      .randomUUID()
-      .slice(0, 8)}.${extensionFor(file.type)}`;
-
     try {
-      // Straight from the browser to Blob: a serverless function can only
-      // accept ~4.5 MB of request body, which no background video fits in.
-      // Presigned rather than client-token, because our store authenticates
-      // with OIDC and has no read-write token to mint tokens from.
-      const blob = await blobUpload(filename, file, {
-        access: "public",
-        handleUploadUrl: "/api/media/upload",
-        contentType: file.type,
-        clientPayload: JSON.stringify({ contentType: file.type }),
-        // Video is big enough to be worth splitting into parts that upload in
-        // parallel and retry individually, rather than losing 60 MB to one
-        // dropped connection.
-        multipart: isVideoType(file.type),
-        onUploadProgress: onProgress
-          ? ({ percentage }) => onProgress(percentage)
-          : undefined,
-      });
-
+      const uploaded = await uploadWithProgress(file, onProgress);
       const size = await measure(file);
       const result = await registerUpload({
-        url: blob.url,
-        filename,
+        url: uploaded.url,
+        filename: uploaded.filename,
         mimeType: file.type,
         size: file.size,
         width: size.width,
