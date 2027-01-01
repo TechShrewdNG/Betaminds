@@ -16,6 +16,7 @@
     "db:studio": "prisma studio",
     "setup": "prisma db push && tsx prisma/seed.ts",
     "icons": "node scripts/generate-icons.mjs",
+    "migrate:blob-uploads": "tsx scripts/migrate-blob-uploads.ts",
     "test": "playwright test"
   },
   "dependencies": {

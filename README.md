@@ -244,6 +244,25 @@ documented crops: hero 16/9, about 16/10, portraits 3/4, avatars 1/1, academy
 grid portrait, summit galleries square. `images.pexels.com` is allow-listed in
 `next.config.ts`; add any other remote host there.
 
+**Migrating existing uploads off Vercel Blob.** This app used to store
+uploads in Vercel Blob; any content saved back then still has `MediaAsset`
+rows and CMS fields (a course photo, a hero image, …) pointing at a
+`*.blob.vercel-storage.com` URL. `scripts/migrate-blob-uploads.ts`
+(`npm run migrate:blob-uploads`) finds every one of those — in the
+`MediaAsset` table and anywhere inside a saved document's content — downloads
+it straight over HTTPS (no token needed; these are public URLs) into
+`.data/uploads`, and rewrites the reference to the new local `/uploads/...`
+path. Run it once, on the machine or container where `.data/uploads` is the
+real persistent volume, with `DATABASE_URL` pointing at the same database the
+app uses — on Coolify, that means running it *inside* the running app
+container (its "Execute command" feature), not locally. It's safe to re-run:
+anything already migrated no longer matches the Blob host pattern, so a
+second pass just reports nothing left to do. **Restart or redeploy the app
+afterwards** — this script writes to the database directly, bypassing the
+app's own save path, so the already-running process won't see the change
+until it restarts (its content cache only invalidates when the admin saves
+through the app itself).
+
 ## Design rules the code enforces
 
 From the handoff, and worth not undoing:
