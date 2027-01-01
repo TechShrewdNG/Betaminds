@@ -2,21 +2,26 @@
   "name": "betaminds-africa",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
-    "start": "next start",
+    "start": "prisma db push && tsx prisma/seed.ts && next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
     "setup": "prisma db push && tsx prisma/seed.ts",
-    "icons": "node scripts/generate-icons.mjs"
+    "icons": "node scripts/generate-icons.mjs",
+    "migrate:blob-uploads": "tsx scripts/migrate-blob-uploads.ts",
+    "restore:blob-files": "tsx scripts/restore-blob-files.ts",
+    "test": "playwright test"
   },
   "dependencies": {
     "@prisma/client": "6.3.1",
-    "@vercel/blob": "^2.6.1",
     "bcryptjs": "2.4.3",
     "jose": "5.9.6",
     "next": "^15.5.22",
@@ -27,11 +32,13 @@
     "zod": "3.24.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.62.1",
     "@types/bcryptjs": "2.4.6",
     "@types/node": "22.10.7",
     "@types/nodemailer": "^6.4.17",
     "@types/react": "19.0.7",
     "@types/react-dom": "19.0.3",
+    "@vercel/blob": "^2.6.1",
     "prisma": "6.3.1",
     "tsx": "4.19.2",
     "typescript": "5.7.3"

@@ -22,6 +22,9 @@ works for local development; point `DATABASE_URL` at it.
 Sign in to the CMS at `/admin/login` with the `ADMIN_EMAIL` / `ADMIN_PASSWORD`
 from your `.env`, then change the password under **Password**.
 
+The CMS is usable on a phone: below 900px the sidebar becomes a drawer behind
+a hamburger in a top bar, and the editor's grids collapse to one column.
+
 ```bash
 npm run build && npm start   # production
 npm run typecheck            # tsc --noEmit
@@ -32,20 +35,22 @@ npm run icons                # regenerate the favicon + OG card from the logo
 
 | Route                | Page                                       |
 | -------------------- | ------------------------------------------ |
-| `/`                  | Homepage                                   |
+| `/`                  | Splash screen — logo + full-screen slider  |
+| `/home`              | Homepage                                   |
 | `/digital-ecosystem` | Digital Commerce & Marketplace Solutions   |
 | `/media-services`    | Media Services                             |
 | `/academy`           | Betaminds Academy                          |
 | `/summit`            | Creative Empowerment Summit                |
-| `/portfolio`         | Case-study index                           |
-| `/portfolio/[slug]`  | One case study, pre-rendered per project   |
+| `/projects`          | Case-study index                           |
+| `/projects/[slug]`   | One case study, pre-rendered per project   |
+| `/blog`              | Blog index                                 |
+| `/blog/[slug]`       | One post, pre-rendered per published post  |
 | `/lets-work`         | Contact                                    |
 | `/admin`             | CMS (gated by `src/middleware.ts`)         |
-| `/uploads/*`         | Serves CMS-uploaded images                 |
 
 The prototype faked its six pages with client-side page state. Here each one is a
 real route, and the prototype's preview toolbar and `device` switcher are
-deliberately not shipped — real CSS media queries do that job. `/portfolio` is an
+deliberately not shipped — real CSS media queries do that job. `/projects` is an
 addition: the brief asked for a "View project" CTA, which needs somewhere to go.
 
 ## How content works
@@ -71,8 +76,8 @@ src/lib/content/
   document id, same section key, same field key.
 
 Field kinds available to `schema.ts`: `text`, `textarea`, `number`, `boolean`,
-`select`, `image`, `images` (gallery), `list` (strings), `group`, and `repeater`
-(which nests, so a footer column can hold its own list of links).
+`select`, `image`, `video`, `images` (gallery), `list` (strings), `group`, and
+`repeater` (which nests, so a footer column can hold its own list of links).
 
 One gotcha: a section key must not match a field key inside it. The editor reads
 `doc[sectionKey][fieldKey]`, so a section called `items` holding a field called
@@ -138,36 +143,125 @@ lands in spam.
 Deep links prefill: `/lets-work?need=Brand%20identity` (the media cards and
 homepage tabs use this) and `/academy?course=UI%2FUX%20Design`.
 
-## Portfolio
+## Projects
 
-Projects live in the **Portfolio** document. Each entry has a slug, a thumbnail
+Projects live in the **Projects** document. Each entry has a slug, a thumbnail
 and hero, challenge/approach/outcome narrative, an optional results row, gallery
 and client quote, plus a **Published** tick so a case study can be written before
-it goes live. `/portfolio/[slug]` is pre-rendered per published project, and the
-homepage grid, the portfolio index and the sitemap all read the same list.
+it goes live. `/projects/[slug]` is pre-rendered per published project, and the
+homepage grid, the projects index and the sitemap all read the same list.
 
 The six seeded projects carry the prototype's names and placeholder photography
 with **structural** narrative copy. `results` is deliberately empty: inventing
 performance figures for a client's case study would put fabricated claims on a
 live marketing site. Fill those in with numbers the client will stand behind.
 
+## Blog
+
+Posts live in the **Blog** document, the same repeater-in-a-document pattern as
+Projects — add, edit, reorder or delete a row in `/admin/content/blog` and the
+site updates with no redeploy. Each entry has a title, slug, author, date,
+cover image, excerpt and body, plus a **Published** tick so a post can be
+drafted before it goes live. New rows start unpublished until ticked, same as
+a new Project row. `/blog/[slug]` is pre-rendered per published post, and the
+blog index and the sitemap read the same list.
+
+## Splash screen
+
+`/` is a splash screen: the logo top right, a full-screen slider, and nothing
+else — no header, nav or footer. It lives at `src/app/page.tsx`, deliberately
+outside the `(site)` route group so it inherits none of that chrome. The
+homepage proper is `/home`.
+
+It's edited under **Home → Splash screen**. Each slide carries its own
+background video, background picture, headline, body and up to two buttons; the
+section also holds the autoplay toggle and seconds-per-slide.
+
+Every way out of the splash is a link on it: the logo goes to `/home`, and each
+slide's buttons go wherever you point them. There's no separate "skip" control,
+because a slide with no buttons would otherwise be a dead end — the logo always
+is one.
+
+**Switching the splash off** (Home → Splash screen → Show the splash screen)
+makes `/` redirect to `/home`, so visitors go straight to the site.
+
+- **Video is optional per slide.** A slide with no video falls back to its
+  picture, so always set a picture — it's also the poster while the video
+  loads, and what visitors on data-saver or reduced-motion settings get.
+- Autoplay never runs for visitors who ask their device to reduce motion, and
+  the background video doesn't play for them either — a looping background is
+  exactly the movement that setting is asking us to stop.
+- **Background tint (0-100)** controls how far the picture or video is faded
+  behind the words. The tint is weighted to the bottom, where the copy sits, so
+  the top of the frame stays close to clear. Lower it to show more of the
+  footage; raise it if a headline gets hard to read against something busy.
+- Only the first slide's headline is the page's `<h1>`; the rest are styled
+  paragraphs, so the homepage keeps a single, stable main heading.
+
+On the splash the slider takes the whole viewport. The same component is
+sized to the viewport *minus* the sticky header when used inside the site, via
+the `--header-h` token in `globals.css` — if you change the header's height,
+change that token too or the controls drift off the bottom of the screen.
+
 ## Images
 
-Uploads go through `/admin/media` and are stored in Vercel Blob
-(`src/lib/storage.ts`), not local disk — Vercel's filesystem is ephemeral per
-invocation, so anything written to disk vanishes on the next deploy or even the
-next request. `MediaAsset.url` stores Blob's public URL as-is; nothing else in
-the app knows storage is Blob rather than anything else.
+Uploads go through `/admin/media` and are stored on local persistent disk,
+under `.data/uploads` (`src/lib/storage.ts`) — deliberately outside `public/`.
+Next's static file server only picks up the set of files under `public/`
+once, when the server process starts, so a file written there after the
+process is already running (i.e. every real upload) would 404 until the next
+restart. Instead, `src/app/uploads/[filename]/route.ts` serves
+`/uploads/<name>` itself, reading the file fresh from disk on every request
+(with byte-range support, since some browsers won't play an HTML5 `<video>`
+at all without it). `MediaAsset.url` stores that `/uploads/...` path as-is;
+nothing else in the app knows storage is local disk rather than anything
+else.
 
-Needs a Blob store connected to the project: dashboard → project → **Storage**
-→ **Create Database** → **Blob** — it injects `BLOB_READ_WRITE_TOKEN` the same
-way the Postgres integration injects `DATABASE_URL`. Redeploy after adding it.
+**`.data/uploads` must sit on a persistent volume in production.** A plain
+container's filesystem resets on every redeploy, which would silently 404
+every previously uploaded file even though the database rows pointing at them
+are still there. See the Coolify deployment notes below for how that volume
+gets mounted; on Vercel this storage model doesn't apply at all — see the
+Vercel deployment notes instead.
+
+The library takes video as well as stills (MP4, WebM, OGG, MOV, up to 64 MB),
+for the splash screen's backgrounds. Anything longer than a few seconds of
+compressed footage belongs on a CDN with its URL pasted in instead.
+
+Uploads go through `src/app/api/media/upload/route.ts`, a normal route
+handler rather than a server action — a server action's request body is
+capped at 1 MB by default, which a background video clears easily, while a
+route handler has no such Next.js-imposed limit. It re-checks the file's type
+and size server-side (never trusting the browser's own check), writes it to
+disk under a server-generated filename, and returns its `/uploads/...` URL,
+which the browser then hands to `registerUpload` to write the database row.
+Image dimensions are measured in the browser, since sharp no longer runs
+server-side on the upload path.
 
 Every photograph currently on the site is a Pexels placeholder from the handoff.
 Replace them by uploading the real assets and repointing each field, keeping the
 documented crops: hero 16/9, about 16/10, portraits 3/4, avatars 1/1, academy
 grid portrait, summit galleries square. `images.pexels.com` is allow-listed in
 `next.config.ts`; add any other remote host there.
+
+**Migrating existing uploads off Vercel Blob.** This app used to store
+uploads in Vercel Blob; any content saved back then still has `MediaAsset`
+rows and CMS fields (a course photo, a hero image, …) pointing at a
+`*.blob.vercel-storage.com` URL. `scripts/migrate-blob-uploads.ts`
+(`npm run migrate:blob-uploads`) finds every one of those — in the
+`MediaAsset` table and anywhere inside a saved document's content — downloads
+it straight over HTTPS (no token needed; these are public URLs) into
+`.data/uploads`, and rewrites the reference to the new local `/uploads/...`
+path. Run it once, on the machine or container where `.data/uploads` is the
+real persistent volume, with `DATABASE_URL` pointing at the same database the
+app uses — on Coolify, that means running it *inside* the running app
+container (its "Execute command" feature), not locally. It's safe to re-run:
+anything already migrated no longer matches the Blob host pattern, so a
+second pass just reports nothing left to do. **Restart or redeploy the app
+afterwards** — this script writes to the database directly, bypassing the
+app's own save path, so the already-running process won't see the change
+until it restarts (its content cache only invalidates when the admin saves
+through the app itself).
 
 ## Design rules the code enforces
 
@@ -216,14 +310,64 @@ From the handoff, and worth not undoing:
   only generates the client). Point `DATABASE_URL` at the same database
   locally and run `npm run setup` once — it creates the tables and the first
   admin account. Re-run just `npm run db:seed` any time to add another admin.
-- **Uploads use Vercel Blob**, for the same reason the database can't be
-  SQLite — see [Images](#images) above. Needs a Blob store connected via the
-  **Storage** tab, same as Postgres.
+- **Uploads are written to local disk at `.data/uploads`** (see
+  [Images](#images) above), which Vercel's serverless filesystem does not
+  persist between invocations — anything written there vanishes by the next
+  request. If you deploy this app to Vercel, uploads need a different backend
+  (Vercel Blob, S3, etc.); that isn't wired up here, since this project's
+  actual deployment target is Coolify, below.
 - **`AUTH_SECRET` must be set** to a long random value — it signs the admin
   session cookie. Without it, admin login silently fails (middleware treats a
   missing secret as "not authenticated," not an error).
 - Public pages are statically rendered and revalidated when content is saved, so
   editing in the CMS updates the live site without a redeploy.
+
+### Deploying on Coolify (Railpack)
+
+The repo is also set up to build on [Coolify](https://coolify.io) via
+[Railpack](https://railpack.com) — useful if you'd rather self-host than use
+Vercel. Two files drive this and need no further setup:
+
+- **`railpack.json`** pins the Node version and sets the container's start
+  command. Railpack already auto-detects this as a Node/Next.js app (install,
+  then `npm run build`); the override just points `deploy.startCommand` at
+  `npm run start`.
+- **`.nvmrc`** pins Node 24 as a fallback for any buildpack that reads it
+  instead of (or in addition to) `railpack.json` — matches the version this
+  project's CI already runs on.
+
+Unlike Vercel, Coolify runs this as a normal long-lived container rather than
+serverless functions, which changes two things:
+
+1. **`npm run start` now pushes the schema and seeds the admin account itself**
+   (`prisma db push && tsx prisma/seed.ts && next start`) before starting the
+   server, since there's no separate Vercel-style build step to do it in and
+   no one to run `npm run setup` by hand on first deploy. Both are safe to run
+   on every restart: `db push` is a no-op once the schema matches, and the
+   seed script exits immediately if the admin account already exists.
+2. **The app must listen on whatever port Coolify assigns.** `next start`
+   already reads `process.env.PORT` on its own, so this needs no code change
+   — just make sure Coolify's configured port matches what you expose.
+
+Set the same environment variables documented above and in `.env.example`
+(`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`,
+the email ones) in Coolify's app settings, point `DATABASE_URL` at a Postgres
+instance (Coolify can provision one alongside the app), and deploy.
+
+A health check is available at `GET /api/health` (always returns
+`{ "status": "ok" }`, no database call) if Coolify's health-check settings
+ask for a path.
+
+**Uploads need a persistent volume mounted at `/app/.data/uploads`.** This
+app writes CMS uploads straight to local disk (see [Images](#images) above),
+which on a container means they live only as long as that container does —
+without a volume there, every redeploy wipes every previously uploaded image
+and video, even though the database rows pointing at them are still there. In
+Coolify: open the app → **Storage** → add a persistent volume with
+`/app/.data/uploads` as the destination path. Give it a moment to create on
+first deploy; if a prior attempt left a stray file at that path on the host
+instead of a directory, Docker's bind mount will fail with a "not a
+directory" error — clear or recreate that one volume in Coolify and redeploy.
 
 ## Still to wire up
 
@@ -250,17 +394,25 @@ Known gaps, in the order worth closing:
 3. **One admin account, no reset.** The account is seeded from `.env`; there is
    no UI to add a colleague and no password recovery.
 4. **No draft/preview for page content.** Saving is immediately live, with no
-   version history to roll back to. (Portfolio projects do have a Published
-   tick.)
-5. **Blog and Talent Hub.** `structure.txt` lists both in the Academy nav; the
-   prototype dropped them. Everything needed to add them exists.
+   version history to roll back to. (Projects do have a Published tick.)
+5. **Talent Hub.** `structure.txt` lists it in the Academy nav; the prototype
+   dropped it. Everything needed to add it exists.
 
-## A note on testing
+## Testing
 
-There is no test suite in the repo. Changes were verified by driving a real
-browser (Playwright) against a production build: the six pages and their
-interactions, all five forms including validation round trips, the CMS editing a
-page and a form definition and seeing it reach the live site, image upload,
-notification email against a local SMTP sink, the inbox and CSV export, the
-portfolio publish/unpublish flow, and mobile layout at 390px. Worth turning into
-committed tests before the next round of changes.
+Playwright, driving a real browser against a production build (`next build &&
+next start`) rather than `next dev` — see `tests/README.md` for what's covered
+and what isn't. Run it with:
+
+```bash
+npm run setup   # once: schema + seeded admin, against DATABASE_URL
+npm test
+```
+
+CI runs the same suite on every push and pull request
+(`.github/workflows/test.yml`), against a Postgres service container.
+
+The suite covers the public routes, the project brief form's validation round
+trip, and admin auth. Plenty is still verified only by hand — the CMS content
+editor, media uploads, the three CMS-defined forms, the inbox and CSV export,
+and notification email. Those are the obvious next additions.
