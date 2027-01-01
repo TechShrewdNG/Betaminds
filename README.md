@@ -299,6 +299,50 @@ From the handoff, and worth not undoing:
 - Public pages are statically rendered and revalidated when content is saved, so
   editing in the CMS updates the live site without a redeploy.
 
+### Deploying on Coolify (Railpack)
+
+The repo is also set up to build on [Coolify](https://coolify.io) via
+[Railpack](https://railpack.com) — useful if you'd rather self-host than use
+Vercel. Two files drive this and need no further setup:
+
+- **`railpack.json`** pins the Node version and sets the container's start
+  command. Railpack already auto-detects this as a Node/Next.js app (install,
+  then `npm run build`); the override just points `deploy.startCommand` at
+  `npm run start`.
+- **`.nvmrc`** pins Node 24 as a fallback for any buildpack that reads it
+  instead of (or in addition to) `railpack.json` — matches the version this
+  project's CI already runs on.
+
+Unlike Vercel, Coolify runs this as a normal long-lived container rather than
+serverless functions, which changes two things:
+
+1. **`npm run start` now pushes the schema and seeds the admin account itself**
+   (`prisma db push && tsx prisma/seed.ts && next start`) before starting the
+   server, since there's no separate Vercel-style build step to do it in and
+   no one to run `npm run setup` by hand on first deploy. Both are safe to run
+   on every restart: `db push` is a no-op once the schema matches, and the
+   seed script exits immediately if the admin account already exists.
+2. **The app must listen on whatever port Coolify assigns.** `next start`
+   already reads `process.env.PORT` on its own, so this needs no code change
+   — just make sure Coolify's configured port matches what you expose.
+
+Set the same environment variables documented above and in `.env.example`
+(`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`,
+the email ones, and `BLOB_READ_WRITE_TOKEN` — see the note below) in
+Coolify's app settings, point `DATABASE_URL` at a Postgres instance (Coolify
+can provision one alongside the app), and deploy.
+
+A health check is available at `GET /api/health` (always returns
+`{ "status": "ok" }`, no database call) if Coolify's health-check settings
+ask for a path.
+
+**Uploads still go through Vercel Blob** (`src/lib/storage.ts`) regardless of
+where the app runs — it's a hosted API, not tied to Vercel hosting, so it
+keeps working as long as `BLOB_READ_WRITE_TOKEN` is set. Swapping it for
+another object store (S3-compatible, Coolify's own storage, etc.) is a real
+code change and deliberately out of scope here — this is a hosting-structure
+change only, not a feature change.
+
 ## Still to wire up
 
 Called out in the handoff and left as explicit hooks rather than guesses:
